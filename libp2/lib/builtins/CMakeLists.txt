@@ -10,6 +10,7 @@ add_library(builtins OBJECT
     divsi3.c
     divsf3.c
     extendsfdf2.c
+    fixdfdi.c
     fixdfsi.c
     fixsfdi.c
     fixsfsi.c
@@ -17,6 +18,7 @@ add_library(builtins OBJECT
     fixunsdfsi.c
     fixunssfdi.c
     fixunssfsi.c
+    floatdidf.c
     floatdisf.c
     floatsidf.c
     floatundidf.c
@@ -37,6 +39,7 @@ add_library(builtins OBJECT
     negdi2.c
     subdf3.c
     subsf3.c
+    truncdfsf2.c
     udivdi3.c
     udivmoddi4.c
     umoddi3.c
