@@ -17,6 +17,9 @@
 float p2_test_truncdfsf2(double value);
 int64_t p2_test_fixdfdi(double value);
 double p2_test_floatdidf(int64_t value);
+double p2_test_floatunsidf(uint32_t value);
+double p2_test_adddf3(double left, double right);
+double p2_test_muldf3(double left, double right);
 
 static uint64_t random_state = UINT64_C(0x4d595df4d0f33173);
 
@@ -110,6 +113,58 @@ static int check_float(int64_t input) {
   return 1;
 }
 
+static int check_unsigned_float(uint32_t input) {
+  volatile uint32_t source = input;
+  const uint64_t got = double_to_bits(p2_test_floatunsidf(source));
+  const uint64_t expected = double_to_bits((double)source);
+
+  if (got == expected)
+    return 0;
+
+  fprintf(stderr,
+          "__floatunsidf(0x%08" PRIx32 ") = 0x%016" PRIx64
+          ", expected 0x%016" PRIx64 "\n",
+          input, got, expected);
+  return 1;
+}
+
+static int check_binary(const char *name, double (*operation)(double, double),
+                        uint64_t left_bits, uint64_t right_bits,
+                        int multiply) {
+  volatile double left = double_from_bits(left_bits);
+  volatile double right = double_from_bits(right_bits);
+  volatile double expected = multiply ? left * right : left + right;
+  const uint64_t got = double_to_bits(operation(left, right));
+  const uint64_t expected_bits = double_to_bits(expected);
+
+  if (got == expected_bits)
+    return 0;
+
+  fprintf(stderr,
+          "%s(0x%016" PRIx64 ", 0x%016" PRIx64 ") = 0x%016" PRIx64
+          ", expected 0x%016" PRIx64 "\n",
+          name, left_bits, right_bits, got, expected_bits);
+  return 1;
+}
+
+static int check_binary_exact(const char *name,
+                              double (*operation)(double, double),
+                              uint64_t left_bits, uint64_t right_bits,
+                              uint64_t expected) {
+  volatile double left = double_from_bits(left_bits);
+  volatile double right = double_from_bits(right_bits);
+  const uint64_t got = double_to_bits(operation(left, right));
+
+  if (got == expected)
+    return 0;
+
+  fprintf(stderr,
+          "%s(0x%016" PRIx64 ", 0x%016" PRIx64 ") = 0x%016" PRIx64
+          ", expected 0x%016" PRIx64 "\n",
+          name, left_bits, right_bits, got, expected);
+  return 1;
+}
+
 int main(void) {
   static const uint64_t trunc_edges[] = {
       UINT64_C(0x0000000000000000), UINT64_C(0x8000000000000000),
@@ -147,6 +202,66 @@ int main(void) {
       INT64_MIN,
       INT64_MIN + INT64_C(1),
   };
+  static const uint32_t unsigned_float_edges[] = {
+      UINT32_C(0),          UINT32_C(1),          UINT32_C(2),
+      UINT32_C(0x007fffff), UINT32_C(0x00800000), UINT32_C(0x00ffffff),
+      UINT32_C(0x01000000), UINT32_C(0x7fffffff), UINT32_C(0x80000000),
+      UINT32_MAX,
+  };
+  static const uint64_t finite_double_edges[] = {
+      UINT64_C(0x0000000000000001), UINT64_C(0x000fffffffffffff),
+      UINT64_C(0x0010000000000000), UINT64_C(0x3ca0000000000000),
+      UINT64_C(0x3ff0000000000000), UINT64_C(0x4000000000000000),
+      UINT64_C(0x7fefffffffffffff), UINT64_C(0x8000000000000001),
+      UINT64_C(0x800fffffffffffff), UINT64_C(0xbff0000000000000),
+      UINT64_C(0xffefffffffffffff),
+  };
+  static const struct {
+    uint64_t left;
+    uint64_t right;
+    uint64_t expected;
+  } add_zero_edges[] = {
+      {UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000),
+       UINT64_C(0x0000000000000000)},
+      {UINT64_C(0x8000000000000000), UINT64_C(0x0000000000000000),
+       UINT64_C(0x0000000000000000)},
+      {UINT64_C(0x0000000000000000), UINT64_C(0x8000000000000000),
+       UINT64_C(0x0000000000000000)},
+      {UINT64_C(0x8000000000000000), UINT64_C(0x8000000000000000),
+       UINT64_C(0x8000000000000000)},
+      {UINT64_C(0x0000000000000000), UINT64_C(0x3e112e0be826d695),
+       UINT64_C(0x3e112e0be826d695)},
+      {UINT64_C(0xbe112e0be826d695), UINT64_C(0x8000000000000000),
+       UINT64_C(0xbe112e0be826d695)},
+      {UINT64_C(0x0000000000000000), UINT64_C(0x7ff0000000000001),
+       UINT64_C(0x7ff8000000000001)},
+      {UINT64_C(0xfff0000000000123), UINT64_C(0x8000000000000000),
+       UINT64_C(0xfff8000000000123)},
+  };
+  static const struct {
+    uint64_t left;
+    uint64_t right;
+    uint64_t expected;
+  } multiply_zero_edges[] = {
+      {UINT64_C(0x0000000000000000), UINT64_C(0x3e112e0be826d695),
+       UINT64_C(0x0000000000000000)},
+      {UINT64_C(0x8000000000000000), UINT64_C(0x3e112e0be826d695),
+       UINT64_C(0x8000000000000000)},
+      {UINT64_C(0x8000000000000000), UINT64_C(0xbe112e0be826d695),
+       UINT64_C(0x0000000000000000)},
+      {UINT64_C(0x0000000000000000), UINT64_C(0xbe112e0be826d695),
+       UINT64_C(0x8000000000000000)},
+      {UINT64_C(0x8000000000000000), UINT64_C(0x0000000000000000),
+       UINT64_C(0x8000000000000000)},
+      {UINT64_C(0x0000000000000000), UINT64_C(0x7ff0000000000000),
+       UINT64_C(0x7ff8000000000000)},
+      {UINT64_C(0xfff0000000000000), UINT64_C(0x8000000000000000),
+       UINT64_C(0x7ff8000000000000)},
+      {UINT64_C(0x0000000000000000), UINT64_C(0x7ff0000000000001),
+       UINT64_C(0x7ff8000000000001)},
+      {UINT64_C(0xfff0000000000123), UINT64_C(0x8000000000000000),
+       UINT64_C(0xfff8000000000123)},
+  };
   unsigned int index;
   unsigned int failures = 0;
 
@@ -162,12 +277,49 @@ int main(void) {
     failures += check_fix(fix_edges[index]);
   for (index = 0; index < sizeof(float_edges) / sizeof(float_edges[0]); index++)
     failures += check_float(float_edges[index]);
+  for (index = 0;
+       index < sizeof(unsigned_float_edges) / sizeof(unsigned_float_edges[0]);
+       index++)
+    failures += check_unsigned_float(unsigned_float_edges[index]);
+  for (index = 0; index < sizeof(add_zero_edges) / sizeof(add_zero_edges[0]);
+       index++)
+    failures += check_binary_exact("__adddf3", p2_test_adddf3,
+                                   add_zero_edges[index].left,
+                                   add_zero_edges[index].right,
+                                   add_zero_edges[index].expected);
+  for (index = 0;
+       index < sizeof(multiply_zero_edges) / sizeof(multiply_zero_edges[0]);
+       index++)
+    failures += check_binary_exact("__muldf3", p2_test_muldf3,
+                                   multiply_zero_edges[index].left,
+                                   multiply_zero_edges[index].right,
+                                   multiply_zero_edges[index].expected);
+  for (index = 0;
+       index < sizeof(finite_double_edges) / sizeof(finite_double_edges[0]);
+       index++) {
+    const uint64_t left = finite_double_edges[index];
+    const uint64_t right = finite_double_edges
+        [(index * 7U + 3U) %
+         (sizeof(finite_double_edges) / sizeof(finite_double_edges[0]))];
+    failures += check_binary("__adddf3", p2_test_adddf3, left, right, 0);
+    failures += check_binary("__muldf3", p2_test_muldf3, left, right, 1);
+  }
 
   for (index = 0; index < 250000; index++) {
     const uint64_t bits = next_random();
+    const uint64_t left = next_random();
+    const uint64_t right = next_random();
     failures += check_trunc(bits);
     failures += check_fix(bits);
     failures += check_float((int64_t)next_random());
+    failures += check_unsigned_float((uint32_t)next_random());
+    if ((left & UINT64_C(0x7ff0000000000000)) !=
+            UINT64_C(0x7ff0000000000000) &&
+        (right & UINT64_C(0x7ff0000000000000)) !=
+            UINT64_C(0x7ff0000000000000)) {
+      failures += check_binary("__adddf3", p2_test_adddf3, left, right, 0);
+      failures += check_binary("__muldf3", p2_test_muldf3, left, right, 1);
+    }
     if (failures != 0)
       return 1;
   }

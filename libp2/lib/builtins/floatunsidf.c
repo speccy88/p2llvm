@@ -17,25 +17,34 @@
 
 #include "int_lib.h"
 
-fp_t __attribute__ ((noinline)) ___floatunsidf(su_int a) {
+fp_t __attribute__((noinline)) ___floatunsidf(su_int a) {
+  volatile double_bits result;
+  su_int significand_low;
+  su_int significand_high;
+  unsigned int shift;
+  int exponent;
 
-  const int aWidth = sizeof a * CHAR_BIT;
+  /* All uint32_t values are exactly representable in binary64. */
+  if (a == 0) {
+    result.u.s.low = 0;
+    result.u.s.high = 0;
+    return result.f;
+  }
 
-  // Handle zero as a special case to protect clz
-  if (a == 0)
-    return fromRep(0);
+  exponent = 31 - clzsi(a);
+  shift = 52U - (unsigned int)exponent;
+  if (shift < 32) {
+    significand_low = a << shift;
+    significand_high = a >> (32 - shift);
+  } else {
+    significand_low = 0;
+    significand_high = a << (shift - 32);
+  }
 
-  // Exponent of (fp_t)a is the width of abs(a).
-  const int exponent = (aWidth - 1) - clzsi(a);
-  rep_t result;
-
-  // Shift a into the significand field and clear the implicit bit.
-  const int shift = significandBits - exponent;
-  result = (rep_t)a << shift ^ implicitBit;
-
-  // Insert the exponent
-  result += (rep_t)(exponent + exponentBias) << significandBits;
-  return fromRep(result);
+  result.u.s.low = significand_low;
+  result.u.s.high = ((su_int)(exponent + exponentBias) << 20) |
+                    (significand_high & UINT32_C(0x000fffff));
+  return result.f;
 }
 
 COMPILER_RT_ABI fp_t __floatunsidf(unsigned int a) {

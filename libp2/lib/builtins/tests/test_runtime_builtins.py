@@ -56,6 +56,9 @@ class RuntimeBuiltinsTest(unittest.TestCase):
             ("truncdfsf2.c", "__truncdfsf2", "p2_test_truncdfsf2"),
             ("fixdfdi.c", "__fixdfdi", "p2_test_fixdfdi"),
             ("floatdidf.c", "__floatdidf", "p2_test_floatdidf"),
+            ("floatunsidf.c", "__floatunsidf", "p2_test_floatunsidf"),
+            ("adddf3.c", "__adddf3", "p2_test_adddf3"),
+            ("muldf3.c", "__muldf3", "p2_test_muldf3"),
         )
         for source, original, replacement in sources:
             output = pathlib.Path(directory) / (source + ".o")
@@ -73,6 +76,16 @@ class RuntimeBuiltinsTest(unittest.TestCase):
                 text=True,
             )
             objects.append(output)
+
+        fp_mode = pathlib.Path(directory) / "fp_mode.c.o"
+        subprocess.run(
+            common
+            + ["-c", str(BUILTINS / "fp_mode.c"), "-o", str(fp_mode)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        objects.append(fp_mode)
 
         executable = pathlib.Path(directory) / "runtime-builtins-test"
         subprocess.run(
@@ -148,21 +161,31 @@ class RuntimeBuiltinsTest(unittest.TestCase):
             libp2.assert_called_once()
             libp2pp.assert_not_called()
 
-    def test_p2_objects_and_archive_export_all_three_helpers(self):
+    def test_p2_objects_and_archive_export_all_helpers(self):
         p2llvm_root = os.environ.get("P2LLVM_ROOT")
         if not p2llvm_root:
             self.skipTest("set P2LLVM_ROOT for P2 object validation")
 
         tools = {
             name: pathlib.Path(p2llvm_root) / "bin" / name
-            for name in ("clang", "ld.lld", "llvm-ar", "llvm-nm")
+            for name in ("clang", "ld.lld", "llvm-ar", "llvm-nm", "llvm-objdump")
         }
         if not all(path.is_file() for path in tools.values()):
-            self.skipTest("P2LLVM_ROOT lacks clang, ld.lld, llvm-ar, or llvm-nm")
+            self.skipTest(
+                "P2LLVM_ROOT lacks clang, ld.lld, llvm-ar, llvm-nm, or llvm-objdump"
+            )
 
         with tempfile.TemporaryDirectory() as directory:
             objects = []
-            for source in ("truncdfsf2.c", "fixdfdi.c", "floatdidf.c"):
+            objects_by_source = {}
+            for source in (
+                "truncdfsf2.c",
+                "fixdfdi.c",
+                "floatdidf.c",
+                "floatunsidf.c",
+                "adddf3.c",
+                "muldf3.c",
+            ):
                 output = pathlib.Path(directory) / (source + ".o")
                 subprocess.run(
                     [
@@ -183,6 +206,64 @@ class RuntimeBuiltinsTest(unittest.TestCase):
                     text=True,
                 )
                 objects.append(output)
+                objects_by_source[source] = output
+
+            for source in ("floatdidf.c", "floatunsidf.c"):
+                undefined = subprocess.run(
+                    [str(tools["llvm-nm"]), "-u", str(objects_by_source[source])],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout
+                self.assertEqual(
+                    undefined.strip(),
+                    "",
+                    source + " must not recurse through another runtime builtin",
+                )
+
+            for symbol, source, wrapper in (
+                ("__addXf3__", "adddf3.c", "__adddf3"),
+                ("__mulXf3__", "muldf3.c", "__muldf3"),
+            ):
+                defined = subprocess.run(
+                    [
+                        str(tools["llvm-nm"]),
+                        "--print-size",
+                        "--defined-only",
+                        str(objects_by_source[source]),
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout
+                self.assertRegex(
+                    defined,
+                    r"(?m)^\S+ 00000008 T " + wrapper + r"$",
+                    wrapper + " must remain an eight-byte LUT trampoline",
+                )
+                disassembly = subprocess.run(
+                    [
+                        str(tools["llvm-objdump"]),
+                        "-d",
+                        "--no-show-raw-insn",
+                        "--disassemble-symbols=" + symbol,
+                        str(objects_by_source[source]),
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout
+                first_zero_branch = min(
+                    offset
+                    for offset in (disassembly.find("tjz"), disassembly.find("tjnz"))
+                    if offset >= 0
+                )
+                first_call = disassembly.find("calla")
+                self.assertGreater(
+                    first_call,
+                    first_zero_branch,
+                    symbol + " must classify zero before calling a 64-bit helper",
+                )
 
             archive = pathlib.Path(directory) / "libcompiler_builtins.a"
             subprocess.run(
@@ -204,6 +285,9 @@ class RuntimeBuiltinsTest(unittest.TestCase):
                 "float narrow(double value) { return value; }\n"
                 "long long fix(double value) { return value; }\n"
                 "double widen(long long value) { return value; }\n"
+                "double widen_unsigned(unsigned value) { return value; }\n"
+                "double add(double left, double right) { return left + right; }\n"
+                "double multiply(double left, double right) { return left * right; }\n"
             )
             probe = pathlib.Path(directory) / "conversion-probe.o"
             subprocess.run(
@@ -250,7 +334,14 @@ class RuntimeBuiltinsTest(unittest.TestCase):
                 text=True,
             ).stdout
 
-        for symbol in ("__truncdfsf2", "__fixdfdi", "__floatdidf"):
+        for symbol in (
+            "__truncdfsf2",
+            "__fixdfdi",
+            "__floatdidf",
+            "__floatunsidf",
+            "__adddf3",
+            "__muldf3",
+        ):
             self.assertRegex(symbols, r"(?m)^\S+ T " + symbol + r"$")
             self.assertIn(symbol, before_link)
             self.assertNotIn(symbol, after_link)

@@ -21,51 +21,85 @@
 // mmmm
 
 COMPILER_RT_ABI double __floatdidf(di_int a) {
-  if (a == 0)
-    return 0.0;
-  const unsigned N = sizeof(di_int) * CHAR_BIT;
-  const du_int s = (du_int)(a >> (N - 1));
-  du_int magnitude = ((du_int)a ^ s) - s;
-  int sd = N - __builtin_clzll(magnitude); // number of significant digits
-  int e = sd - 1;                  // exponent
-  if (sd > DBL_MANT_DIG) {
-    //  start:  0000000000000000000001xxxxxxxxxxxxxxxxxxxxxxPQxxxxxxxxxxxxxxxxxx
-    //  finish: 000000000000000000000000000000000000001xxxxxxxxxxxxxxxxxxxxxxPQR
-    //                                                12345678901234567890123456
-    //  1 = msb 1 bit
-    //  P = bit DBL_MANT_DIG-1 bits to the right of 1
-    // Q = bit DBL_MANT_DIG bits to the right of 1
-    //  R = "or" of all bits to the right of Q
-    switch (sd) {
-    case DBL_MANT_DIG + 1:
-      magnitude <<= 1;
-      break;
-    case DBL_MANT_DIG + 2:
-      break;
-    default:
-      magnitude =
-          (magnitude >> (sd - (DBL_MANT_DIG + 2))) |
-          ((magnitude &
-            ((du_int)(-1) >> ((N + DBL_MANT_DIG + 2) - sd))) != 0);
-    };
-    // finish:
-    magnitude |= (magnitude & 4) != 0; // Or P into R
-    ++magnitude;                       // round; may add a significant bit
-    magnitude >>= 2;                   // dump Q and R
-    // magnitude is now rounded to DBL_MANT_DIG or DBL_MANT_DIG+1 bits
-    if (magnitude & ((du_int)1 << DBL_MANT_DIG)) {
-      magnitude >>= 1;
-      ++e;
-    }
-    // magnitude is now rounded to DBL_MANT_DIG bits
-  } else {
-    magnitude <<= (DBL_MANT_DIG - sd);
-    // magnitude is now rounded to DBL_MANT_DIG bits
+  volatile dwords input;
+  volatile double_bits result;
+  input.all = a;
+  su_int low = input.s.low;
+  su_int high = (su_int)input.s.high;
+  const su_int sign = high >> 31;
+  const su_int sign_mask = (su_int)0 - sign;
+  su_int magnitude_low;
+  su_int magnitude_high;
+  su_int significand_low;
+  su_int significand_high;
+  int exponent;
+
+  /*
+   * Keep this conversion entirely in 32-bit words.  On P2, variable shifts
+   * and multiplication of a 64-bit C value call other compiler-rt routines.
+   * A compiler-rt conversion routine must not depend on that nested LUT call
+   * chain merely to handle zero or construct an IEEE-754 representation.
+   */
+  if ((low | high) == 0) {
+    result.u.s.low = 0;
+    result.u.s.high = 0;
+    return result.f;
   }
-  double_bits fb;
-  fb.u.s.high = ((su_int)s & 0x80000000) |        // sign
-                ((su_int)(e + 1023) << 20) |      // exponent
-                ((su_int)(magnitude >> 32) & 0x000FFFFF); // mantissa-high
-  fb.u.s.low = (su_int)magnitude;                 // mantissa-low
-  return fb.f;
+
+  low ^= sign_mask;
+  high ^= sign_mask;
+  magnitude_low = low + sign;
+  magnitude_high = high + (magnitude_low < low);
+
+  if (magnitude_high != 0)
+    exponent = 63 - clzsi(magnitude_high);
+  else
+    exponent = 31 - clzsi(magnitude_low);
+
+  if (exponent <= 52) {
+    const unsigned int shift = 52U - (unsigned int)exponent;
+
+    if (shift == 0) {
+      significand_low = magnitude_low;
+      significand_high = magnitude_high;
+    } else if (shift < 32) {
+      significand_low = magnitude_low << shift;
+      significand_high =
+          (magnitude_high << shift) | (magnitude_low >> (32 - shift));
+    } else {
+      significand_low = 0;
+      significand_high = magnitude_low << (shift - 32);
+    }
+  } else {
+    /* A signed 64-bit input needs at most eleven discarded bits. */
+    const unsigned int shift = (unsigned int)exponent - 52U;
+    const su_int round_bit = (su_int)1 << (shift - 1);
+    const su_int sticky_mask = round_bit - 1;
+    const bool round_up =
+        (magnitude_low & round_bit) != 0 &&
+        ((magnitude_low & sticky_mask) != 0 ||
+         ((magnitude_low >> shift) & 1U) != 0);
+
+    significand_low =
+        (magnitude_low >> shift) | (magnitude_high << (32 - shift));
+    significand_high = magnitude_high >> shift;
+    if (round_up) {
+      ++significand_low;
+      if (significand_low == 0)
+        ++significand_high;
+    }
+
+    /* Rounding can carry a 53-bit significand into a 54th bit. */
+    if ((significand_high & UINT32_C(0x00200000)) != 0) {
+      significand_low =
+          (significand_low >> 1) | (significand_high << 31);
+      significand_high >>= 1;
+      ++exponent;
+    }
+  }
+
+  result.u.s.low = significand_low;
+  result.u.s.high = (sign << 31) | ((su_int)(exponent + 1023) << 20) |
+                    (significand_high & UINT32_C(0x000fffff));
+  return result.f;
 }
