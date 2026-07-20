@@ -10,6 +10,7 @@ import importlib.util
 import io
 import os
 import pathlib
+import re
 import shutil
 import stat
 import subprocess
@@ -220,6 +221,36 @@ class RuntimeBuiltinsTest(unittest.TestCase):
                     "",
                     source + " must not recurse through another runtime builtin",
                 )
+
+            floatdidf_disassembly = subprocess.run(
+                [
+                    str(tools["llvm-objdump"]),
+                    "-d",
+                    "--no-show-raw-insn",
+                    "--disassemble-symbols=__floatdidf",
+                    str(objects_by_source["floatdidf.c"]),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+            instructions = []
+            for line in floatdidf_disassembly.splitlines():
+                match = re.match(r"^\s*[0-9a-f]+:\s+(.*?)\s*$", line)
+                if match:
+                    instructions.append(match.group(1))
+            encod_indices = [
+                index
+                for index, instruction in enumerate(instructions)
+                if instruction.startswith("encod ")
+            ]
+            self.assertGreater(len(encod_indices), 0)
+            for index in encod_indices:
+                encod = re.fullmatch(r"encod\s+(r\d+),\s*(r\d+)", instructions[index])
+                guard = re.fullmatch(r"or\s+(r\d+),\s*#1", instructions[index - 1])
+                self.assertIsNotNone(encod)
+                self.assertIsNotNone(guard)
+                self.assertEqual(encod.group(2), guard.group(1))
 
             for symbol, source, wrapper in (
                 ("__addXf3__", "adddf3.c", "__adddf3"),
