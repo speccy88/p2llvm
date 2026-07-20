@@ -12,7 +12,7 @@
  * this function has to handle overlapping regions correctly
  */
 
-__attribute__ ((section ("lut"), cogtext, no_builtin("memmove")))
+__attribute__ ((no_builtin("memmove")))
 void *memmove(void *dest_p, const void *src_p, size_t n)
 {
   void *orig_dest = dest_p;

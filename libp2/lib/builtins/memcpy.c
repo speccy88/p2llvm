@@ -8,7 +8,7 @@
  */
 #include <propeller.h>
 
-__attribute__ ((section ("lut"), cogtext, no_builtin("memcpy")))
+__attribute__ ((no_builtin("memcpy")))
 void *memcpy(void *dst, const void *src, size_t n) {
     if ((dst == NULL) || (src == NULL))
         return dst;

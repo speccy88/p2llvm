@@ -27,7 +27,8 @@
  */
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wreturn-type"
-__attribute__ ((section ("lut"), cogtext)) unsigned long long __udivmoddi4(unsigned long long a, unsigned long long b, unsigned long long *r) {
+unsigned long long __udivmoddi4(unsigned long long a, unsigned long long b,
+                                unsigned long long *r) {
     asm(    
             // input validation/short circuits
             // 1. if b == 0, return max int 

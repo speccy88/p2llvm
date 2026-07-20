@@ -20,7 +20,7 @@
 // seee eeee eeee mmmm mmmm mmmm mmmm mmmm | mmmm mmmm mmmm mmmm mmmm mmmm mmmm
 // mmmm
 
-static NOINLINE double p2_floatdidf_impl(di_int a) {
+COMPILER_RT_ABI double __floatdidf(di_int a) {
   volatile dwords input;
   volatile double_bits result;
   input.all = a;
@@ -131,5 +131,3 @@ static NOINLINE double p2_floatdidf_impl(di_int a) {
                     (significand_high & UINT32_C(0x000fffff));
   return result.f;
 }
-
-COMPILER_RT_ABI double __floatdidf(di_int a) { return p2_floatdidf_impl(a); }

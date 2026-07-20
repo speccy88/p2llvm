@@ -27,7 +27,13 @@
 #define COMPILER_RT_ABI __attribute__((__pcs__("aapcs")))
 #endif
 #elif __propeller2__
-#define COMPILER_RT_ABI __attribute__ ((section ("lut"), cogtext)) 
+/*
+ * NuttX calls compiler-rt helpers as ordinary Hub functions.  Do not place
+ * them in the P2 LUT image: an absolute CALLA whose encoded address is in
+ * 0x200..0x3ff selects a LUT word address, not the same Hub byte address.
+ * The linker script keeps ordinary .text at 0x0a00 or above.
+ */
+#define COMPILER_RT_ABI
 #else
 #define COMPILER_RT_ABI
 #endif

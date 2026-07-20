@@ -9,7 +9,7 @@
 #include <stdint.h>
 #include <propeller.h>
 
-__attribute__ ((section ("lut"), cogtext, no_builtin("memset")))
+__attribute__ ((no_builtin("memset")))
 void *memset(void *dst, int c, size_t n) {
     // this can certainly be rewritten using the FIFO with wfbyte
     asm volatile ("wrfast #0, %[dst]\n"

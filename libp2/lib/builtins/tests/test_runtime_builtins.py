@@ -21,6 +21,7 @@ from unittest import mock
 
 BUILTINS = pathlib.Path(__file__).resolve().parents[1]
 ROOT = BUILTINS.parents[2]
+P2_INCLUDE = BUILTINS.parents[1] / "include"
 HARNESS = pathlib.Path(__file__).with_name("runtime_builtins_test.c")
 
 
@@ -168,24 +169,43 @@ class RuntimeBuiltinsTest(unittest.TestCase):
 
         tools = {
             name: pathlib.Path(p2llvm_root) / "bin" / name
-            for name in ("clang", "ld.lld", "llvm-ar", "llvm-nm", "llvm-objdump")
+            for name in (
+                "clang",
+                "ld.lld",
+                "llvm-ar",
+                "llvm-nm",
+                "llvm-objdump",
+                "llvm-readelf",
+            )
         }
         if not all(path.is_file() for path in tools.values()):
             self.skipTest(
-                "P2LLVM_ROOT lacks clang, ld.lld, llvm-ar, llvm-nm, or llvm-objdump"
+                "P2LLVM_ROOT lacks a required P2 compiler or ELF inspection tool"
             )
 
         with tempfile.TemporaryDirectory() as directory:
             objects = []
             objects_by_source = {}
-            for source in (
+            runtime_sources = (
                 "truncdfsf2.c",
                 "fixdfdi.c",
                 "floatdidf.c",
                 "floatunsidf.c",
                 "adddf3.c",
                 "muldf3.c",
-            ):
+                "fp_mode.c",
+                "ashldi3.c",
+                "ashrdi3.c",
+                "lshrdi3.c",
+                "muldi3.c",
+            )
+            explicit_placement_sources = (
+                "memcpy.c",
+                "memmove.c",
+                "memset.c",
+                "udivmoddi4.c",
+            )
+            for source in runtime_sources + explicit_placement_sources:
                 output = pathlib.Path(directory) / (source + ".o")
                 subprocess.run(
                     [
@@ -196,6 +216,7 @@ class RuntimeBuiltinsTest(unittest.TestCase):
                         "-fdata-sections",
                         "-fno-exceptions",
                         "-I" + str(BUILTINS),
+                        "-I" + str(P2_INCLUDE),
                         "-c",
                         str(BUILTINS / source),
                         "-o",
@@ -207,6 +228,18 @@ class RuntimeBuiltinsTest(unittest.TestCase):
                 )
                 objects.append(output)
                 objects_by_source[source] = output
+
+                section_headers = subprocess.run(
+                    [str(tools["llvm-readelf"]), "-S", str(output)],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout
+                self.assertNotRegex(
+                    section_headers,
+                    r"(?m)^\s*\[\s*\d+\]\s+(?:lut|\.p2\.lut)\s",
+                    source + " still emits executable code into the LUT image",
+                )
 
             expected_undefined = {
                 "floatdidf.c": set(),
@@ -230,7 +263,7 @@ class RuntimeBuiltinsTest(unittest.TestCase):
                     str(tools["llvm-objdump"]),
                     "-d",
                     "--no-show-raw-insn",
-                    "--disassemble-symbols=p2_floatdidf_impl",
+                    "--disassemble-symbols=__floatdidf",
                     str(objects_by_source["floatdidf.c"]),
                 ],
                 check=True,
@@ -238,29 +271,13 @@ class RuntimeBuiltinsTest(unittest.TestCase):
                 text=True,
             ).stdout
             self.assertIn(
-                "Disassembly of section .text.p2_floatdidf_impl",
+                "Disassembly of section .text.__floatdidf",
                 floatdidf_disassembly,
             )
             self.assertNotIn(
                 "calla ",
                 floatdidf_disassembly,
-                "p2_floatdidf_impl must not nest another runtime call",
-            )
-            floatdidf_defined = subprocess.run(
-                [
-                    str(tools["llvm-nm"]),
-                    "--print-size",
-                    "--defined-only",
-                    str(objects_by_source["floatdidf.c"]),
-                ],
-                check=True,
-                capture_output=True,
-                text=True,
-            ).stdout
-            self.assertRegex(
-                floatdidf_defined,
-                r"(?m)^\S+ 00000008 T __floatdidf$",
-                "__floatdidf must remain an eight-byte LUT trampoline",
+                "__floatdidf must not nest another runtime call",
             )
 
             for symbol, source, wrapper in (
@@ -280,8 +297,8 @@ class RuntimeBuiltinsTest(unittest.TestCase):
                 ).stdout
                 self.assertRegex(
                     defined,
-                    r"(?m)^\S+ 00000008 T " + wrapper + r"$",
-                    wrapper + " must remain an eight-byte LUT trampoline",
+                    r"(?m)^\S+ \S+ T " + wrapper + r"$",
+                    wrapper + " must remain a public Hub-text helper",
                 )
                 disassembly = subprocess.run(
                     [
@@ -375,6 +392,79 @@ class RuntimeBuiltinsTest(unittest.TestCase):
                 capture_output=True,
                 text=True,
             ).stdout
+
+            layout_script = pathlib.Path(directory) / "hub-layout.ld"
+            layout_script.write_text(
+                "SECTIONS\n"
+                "{\n"
+                "  .p2.lut 0x200 : { *(lut) *(.p2.lut) }\n"
+                "  .text 0xa00 : { *(.text .text.*) }\n"
+                "  .rodata : { *(.rodata .rodata.*) }\n"
+                "  .data : { *(.data .data.*) }\n"
+                "  .bss : { *(.bss .bss.* COMMON) }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            image = pathlib.Path(directory) / "hub-layout.elf"
+            subprocess.run(
+                [
+                    str(tools["ld.lld"]),
+                    "-T",
+                    str(layout_script),
+                    "--entry=widen",
+                    str(probe),
+                    str(archive),
+                    "-o",
+                    str(image),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            image_sections = subprocess.run(
+                [str(tools["llvm-readelf"]), "-S", str(image)],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+            self.assertNotRegex(
+                image_sections,
+                r"(?m)^\s*\[\s*\d+\]\s+\.p2\.lut\s",
+                "runtime helpers unexpectedly populated the low-Hub LUT image",
+            )
+            self.assertRegex(
+                image_sections,
+                r"(?m)^\s*\[\s*\d+\]\s+\.text\s+\S+\s+00000a00\s",
+                "ordinary Hub text must begin at byte address 0x0a00",
+            )
+            image_symbols = subprocess.run(
+                [str(tools["llvm-nm"]), "--defined-only", str(image)],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+            symbol_addresses = {
+                fields[-1]: int(fields[0], 16)
+                for line in image_symbols.splitlines()
+                if len(fields := line.split()) >= 3
+            }
+            for symbol in (
+                "__truncdfsf2",
+                "__fixdfdi",
+                "__floatdidf",
+                "__floatunsidf",
+                "__adddf3",
+                "__muldf3",
+                "__ashldi3",
+                "__ashrdi3",
+                "__lshrdi3",
+                "__muldi3",
+            ):
+                self.assertGreaterEqual(
+                    symbol_addresses[symbol],
+                    0x0A00,
+                    symbol + " linked below the legal ordinary Hub-text window",
+                )
 
         for symbol in (
             "__truncdfsf2",
