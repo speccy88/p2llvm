@@ -20,6 +20,8 @@
 // seee eeee eeee mmmm mmmm mmmm mmmm mmmm | mmmm mmmm mmmm mmmm mmmm mmmm mmmm
 // mmmm
 
+extern double ___floatunsidf(su_int a);
+
 COMPILER_RT_ABI double __floatdidf(di_int a) {
   volatile dwords input;
   volatile double_bits result;
@@ -52,14 +54,25 @@ COMPILER_RT_ABI double __floatdidf(di_int a) {
   magnitude_high = high + (magnitude_low < low);
 
   /*
-   * The P2 backend may if-convert this selection and evaluate both clz
-   * expressions.  ENCOD has no useful zero-input contract, so make both
-   * operands nonzero even though only one result is selected.
+   * Keep the common signed/unsigned 32-bit range on the target-proven
+   * uint32-to-double implementation.  This also covers small negative values
+   * because magnitude and sign were separated above.
    */
-  if (magnitude_high != 0)
-    exponent = 63 - clzsi(magnitude_high | 1U);
-  else
-    exponent = 31 - clzsi(magnitude_low | 1U);
+  if (magnitude_high == 0) {
+    result.f = ___floatunsidf(magnitude_low);
+    result.u.s.high |= sign << 31;
+    return result.f;
+  }
+
+  /* The remaining magnitude has a nonzero high word and 33 to 64 bits. */
+  {
+    volatile su_int scan = magnitude_high;
+    exponent = 31;
+    do {
+      scan >>= 1;
+      ++exponent;
+    } while (scan != 0);
+  }
 
   if (exponent <= 52) {
     const unsigned int shift = 52U - (unsigned int)exponent;

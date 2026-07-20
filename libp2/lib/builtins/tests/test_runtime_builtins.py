@@ -10,7 +10,6 @@ import importlib.util
 import io
 import os
 import pathlib
-import re
 import shutil
 import stat
 import subprocess
@@ -209,7 +208,11 @@ class RuntimeBuiltinsTest(unittest.TestCase):
                 objects.append(output)
                 objects_by_source[source] = output
 
-            for source in ("floatdidf.c", "floatunsidf.c"):
+            expected_undefined = {
+                "floatdidf.c": {"___floatunsidf"},
+                "floatunsidf.c": set(),
+            }
+            for source, expected in expected_undefined.items():
                 undefined = subprocess.run(
                     [str(tools["llvm-nm"]), "-u", str(objects_by_source[source])],
                     check=True,
@@ -217,9 +220,9 @@ class RuntimeBuiltinsTest(unittest.TestCase):
                     text=True,
                 ).stdout
                 self.assertEqual(
-                    undefined.strip(),
-                    "",
-                    source + " must not recurse through another runtime builtin",
+                    {line.split()[-1] for line in undefined.splitlines() if line},
+                    expected,
+                    source + " has an unexpected runtime dependency",
                 )
 
             floatdidf_disassembly = subprocess.run(
@@ -227,30 +230,17 @@ class RuntimeBuiltinsTest(unittest.TestCase):
                     str(tools["llvm-objdump"]),
                     "-d",
                     "--no-show-raw-insn",
-                    "--disassemble-symbols=__floatdidf",
                     str(objects_by_source["floatdidf.c"]),
                 ],
                 check=True,
                 capture_output=True,
                 text=True,
             ).stdout
-            instructions = []
-            for line in floatdidf_disassembly.splitlines():
-                match = re.match(r"^\s*[0-9a-f]+:\s+(.*?)\s*$", line)
-                if match:
-                    instructions.append(match.group(1))
-            encod_indices = [
-                index
-                for index, instruction in enumerate(instructions)
-                if instruction.startswith("encod ")
-            ]
-            self.assertGreater(len(encod_indices), 0)
-            for index in encod_indices:
-                encod = re.fullmatch(r"encod\s+(r\d+),\s*(r\d+)", instructions[index])
-                guard = re.fullmatch(r"or\s+(r\d+),\s*#1", instructions[index - 1])
-                self.assertIsNotNone(encod)
-                self.assertIsNotNone(guard)
-                self.assertEqual(encod.group(2), guard.group(1))
+            self.assertNotIn(
+                "encod ",
+                floatdidf_disassembly,
+                "__floatdidf and its word helper must not use P2 ENCOD",
+            )
 
             for symbol, source, wrapper in (
                 ("__addXf3__", "adddf3.c", "__adddf3"),
