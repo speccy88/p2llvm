@@ -209,7 +209,7 @@ class RuntimeBuiltinsTest(unittest.TestCase):
                 objects_by_source[source] = output
 
             expected_undefined = {
-                "floatdidf.c": {"___floatunsidf"},
+                "floatdidf.c": set(),
                 "floatunsidf.c": set(),
             }
             for source, expected in expected_undefined.items():
@@ -230,16 +230,37 @@ class RuntimeBuiltinsTest(unittest.TestCase):
                     str(tools["llvm-objdump"]),
                     "-d",
                     "--no-show-raw-insn",
+                    "--disassemble-symbols=p2_floatdidf_impl",
                     str(objects_by_source["floatdidf.c"]),
                 ],
                 check=True,
                 capture_output=True,
                 text=True,
             ).stdout
-            self.assertNotIn(
-                "encod ",
+            self.assertIn(
+                "Disassembly of section .text.p2_floatdidf_impl",
                 floatdidf_disassembly,
-                "__floatdidf and its word helper must not use P2 ENCOD",
+            )
+            self.assertNotIn(
+                "calla ",
+                floatdidf_disassembly,
+                "p2_floatdidf_impl must not nest another runtime call",
+            )
+            floatdidf_defined = subprocess.run(
+                [
+                    str(tools["llvm-nm"]),
+                    "--print-size",
+                    "--defined-only",
+                    str(objects_by_source["floatdidf.c"]),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+            self.assertRegex(
+                floatdidf_defined,
+                r"(?m)^\S+ 00000008 T __floatdidf$",
+                "__floatdidf must remain an eight-byte LUT trampoline",
             )
 
             for symbol, source, wrapper in (

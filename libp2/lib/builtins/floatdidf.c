@@ -20,9 +20,7 @@
 // seee eeee eeee mmmm mmmm mmmm mmmm mmmm | mmmm mmmm mmmm mmmm mmmm mmmm mmmm
 // mmmm
 
-extern double ___floatunsidf(su_int a);
-
-COMPILER_RT_ABI double __floatdidf(di_int a) {
+static NOINLINE double p2_floatdidf_impl(di_int a) {
   volatile dwords input;
   volatile double_bits result;
   input.all = a;
@@ -54,13 +52,25 @@ COMPILER_RT_ABI double __floatdidf(di_int a) {
   magnitude_high = high + (magnitude_low < low);
 
   /*
-   * Keep the common signed/unsigned 32-bit range on the target-proven
-   * uint32-to-double implementation.  This also covers small negative values
-   * because magnitude and sign were separated above.
+   * Inline the target-proven uint32 conversion rather than nesting another
+   * runtime call inside __floatdidf.  The zero case above guarantees that a
+   * low-word magnitude is nonzero here.
    */
-  if (magnitude_high == 0) {
-    result.f = ___floatunsidf(magnitude_low);
-    result.u.s.high |= sign << 31;
+  if (__builtin_expect(magnitude_high == 0, 1)) {
+    const unsigned int word_exponent =
+        31U - (unsigned int)clzsi(magnitude_low | 1U);
+    const unsigned int shift = 52U - word_exponent;
+
+    if (shift < 32) {
+      significand_low = magnitude_low << shift;
+      significand_high = magnitude_low >> (32 - shift);
+    } else {
+      significand_low = 0;
+      significand_high = magnitude_low << (shift - 32);
+    }
+    result.u.s.low = significand_low;
+    result.u.s.high = (sign << 31) | ((word_exponent + 1023U) << 20) |
+                      (significand_high & UINT32_C(0x000fffff));
     return result.f;
   }
 
@@ -121,3 +131,5 @@ COMPILER_RT_ABI double __floatdidf(di_int a) {
                     (significand_high & UINT32_C(0x000fffff));
   return result.f;
 }
+
+COMPILER_RT_ABI double __floatdidf(di_int a) { return p2_floatdidf_impl(a); }
